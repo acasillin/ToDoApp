@@ -1,6 +1,10 @@
 package com.example.todoapp.ui
 
 import android.content.Intent
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -13,14 +17,25 @@ import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.example.todoapp.data.Task
 import com.example.todoapp.databinding.ActivityMainBinding
 import com.example.todoapp.databinding.DialogAddTaskBinding
 import com.example.todoapp.viewmodel.TaskViewModel
 import com.google.android.material.chip.Chip
+import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.sqrt
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SensorEventListener {
+
+    private lateinit var sensorManager: SensorManager
+    private var accelerometer: Sensor? = null
+    private var lastShakeTime = 0L
+    private var shakeThreshold = 25f
+
+    // Variable agregada para guardar la última tarea eliminada
+    private var lastDeletedTask: Task? = null
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var viewModel: TaskViewModel
@@ -34,6 +49,9 @@ class MainActivity : AppCompatActivity() {
 
         preferencesManager = PreferencesManager(this)
         viewModel = ViewModelProvider(this)[TaskViewModel::class.java]
+
+        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
+        accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
         setupRecyclerView()
         setupCategoryFilter()
@@ -50,18 +68,18 @@ class MainActivity : AppCompatActivity() {
             val isDark = preferencesManager.isDarkThemeFlow.first()
             val lang = preferencesManager.languageFlow.first()
 
+            if (!isLoggedIn || savedUserId == -1) {
+                startActivity(Intent(this@MainActivity, LoginActivity::class.java))
+                finish()
+                return@launch
+            }
+
             AppCompatDelegate.setDefaultNightMode(
                 if (isDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
             )
             AppCompatDelegate.setApplicationLocales(
                 LocaleListCompat.forLanguageTags(lang)
             )
-
-            if (!isLoggedIn || savedUserId == -1) {
-                startActivity(Intent(this@MainActivity, LoginActivity::class.java))
-                finish()
-                return@launch
-            }
 
             viewModel.activeUserId = savedUserId
             viewModel.loadActiveTasks()
@@ -71,8 +89,10 @@ class MainActivity : AppCompatActivity() {
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                viewModel.filterQuery = s.toString().trim()
-                viewModel.loadActiveTasks()
+                viewModel.filterQuery = s?.toString()?.trim().orEmpty()
+                if (viewModel.activeUserId != -1) {
+                    viewModel.loadActiveTasks()
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -99,6 +119,43 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event?.sensor?.type == Sensor.TYPE_ACCELEROMETER) {
+            val x = event.values[0]
+            val y = event.values[1]
+            val z = event.values[2]
+
+            val acceleration = sqrt((x * x + y * y + z * z).toDouble()).toFloat()
+            val currentTime = System.currentTimeMillis()
+
+            if (acceleration > shakeThreshold) {
+                if (currentTime - lastShakeTime > 1000) {
+                    lastShakeTime = currentTime
+                    undoLastDelete()
+                }
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    private fun undoLastDelete() {
+        val taskToRestore = lastDeletedTask
+        if (taskToRestore != null) {
+            viewModel.addTask(
+                taskToRestore.title,
+                taskToRestore.description,
+                taskToRestore.category,
+                taskToRestore.priority,
+                taskToRestore.status
+            )
+            lastDeletedTask = null
+            Snackbar.make(binding.root, "Tarea restaurada", Snackbar.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "No hay tareas para restaurar", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun setupRecyclerView() {
         adapter = TaskAdapter(
             tasks = emptyList(),
@@ -107,6 +164,7 @@ class MainActivity : AppCompatActivity() {
                 viewModel.updateTask(updatedTask)
             },
             onDelete = { task ->
+                lastDeletedTask = task // Se guarda antes de eliminar
                 viewModel.deleteTask(task.id)
             }
         )
@@ -116,8 +174,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupCategoryFilter() {
         val spinnerAdapter = DialogAddTaskBinding.inflate(layoutInflater).spCategory.adapter
-        val categories = (0 until spinnerAdapter.count).map { index ->
-            spinnerAdapter.getItem(index).toString()
+        val categories = if (spinnerAdapter != null) {
+            (0 until spinnerAdapter.count).map { index ->
+                spinnerAdapter.getItem(index).toString()
+            }
+        } else {
+            emptyList()
         }
         val allOptions = listOf("Todas") + categories
 
@@ -132,7 +194,9 @@ class MainActivity : AppCompatActivity() {
                 setOnCheckedChangeListener { _, isChecked ->
                     if (isChecked) {
                         viewModel.filterCategory = if (categoryName == "Todas") null else categoryName
-                        viewModel.loadActiveTasks()
+                        if (viewModel.activeUserId != -1) {
+                            viewModel.loadActiveTasks()
+                        }
                     }
                 }
             }
@@ -148,8 +212,8 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Guardar") { dialog, _ ->
                 val title = dialogBinding.etTitle.text.toString().trim()
                 val desc = dialogBinding.etDescription.text.toString().trim()
-                val category = dialogBinding.spCategory.selectedItem.toString()
-                val priority = dialogBinding.spPriority.selectedItem.toString()
+                val category = dialogBinding.spCategory.selectedItem?.toString().orEmpty()
+                val priority = dialogBinding.spPriority.selectedItem?.toString().orEmpty()
 
                 if (title.isNotEmpty()) {
                     viewModel.addTask(title, desc, category, priority, "PENDIENTE")
@@ -168,5 +232,13 @@ class MainActivity : AppCompatActivity() {
         if (viewModel.activeUserId != -1) {
             viewModel.loadActiveTasks()
         }
+        accelerometer?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        sensorManager.unregisterListener(this)
     }
 }
