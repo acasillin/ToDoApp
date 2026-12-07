@@ -30,9 +30,15 @@ import kotlin.math.sqrt
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var sensorManager: SensorManager
+
+    // Sensor 1: Acelerómetro
     private var accelerometer: Sensor? = null
     private var lastShakeTime = 0L
     private var shakeThreshold = 25f
+
+    // Sensor 2: Luz ambiental (con margen y cooldown para evitar parpadeos)
+    private var lightSensor: Sensor? = null
+    private var lastThemeChangeTime = 0L
 
     private var lastDeletedTask: Task? = null
 
@@ -49,8 +55,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         preferencesManager = PreferencesManager(this)
         viewModel = ViewModelProvider(this)[TaskViewModel::class.java]
 
+        // Inicializar ambos sensores
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        lightSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)
 
         setupRecyclerView()
         setupCategoryFilter()
@@ -73,9 +81,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 return@launch
             }
 
-            AppCompatDelegate.setDefaultNightMode(
-                if (isDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
-            )
+            // Solo aplicar el tema guardado si aún no hay uno activo (evita bucle al recrear)
+            if (AppCompatDelegate.getDefaultNightMode() == AppCompatDelegate.MODE_NIGHT_UNSPECIFIED) {
+                AppCompatDelegate.setDefaultNightMode(
+                    if (isDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+                )
+            }
             AppCompatDelegate.setApplicationLocales(
                 LocaleListCompat.forLanguageTags(lang)
             )
@@ -120,17 +131,37 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent?) {
         event?.let {
-            if (it.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-                val x = it.values[0]
-                val y = it.values[1]
-                val z = it.values[2]
+            when (it.sensor.type) {
+                // Lógica del Acelerómetro
+                Sensor.TYPE_ACCELEROMETER -> {
+                    val x = it.values[0]
+                    val y = it.values[1]
+                    val z = it.values[2]
 
-                val acceleration = sqrt(x * x + y * y + z * z)
-                val currentTime = System.currentTimeMillis()
+                    val acceleration = sqrt(x * x + y * y + z * z)
+                    val currentTime = System.currentTimeMillis()
 
-                if (acceleration > shakeThreshold && currentTime - lastShakeTime > 1000) {
-                    lastShakeTime = currentTime
-                    showShakeConfirmation()
+                    if (acceleration > shakeThreshold && currentTime - lastShakeTime > 1000) {
+                        lastShakeTime = currentTime
+                        showShakeConfirmation()
+                    }
+                }
+
+                // Lógica del Sensor de Luz (en lux) sin parpadeo
+                Sensor.TYPE_LIGHT -> {
+                    val lux = it.values[0]
+                    val currentTime = System.currentTimeMillis()
+                    val currentNightMode = AppCompatDelegate.getDefaultNightMode()
+
+                    if (currentTime - lastThemeChangeTime > 2000) {
+                        if (lux < 10f && currentNightMode != AppCompatDelegate.MODE_NIGHT_YES) {
+                            lastThemeChangeTime = currentTime
+                            AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
+                        } else if (lux > 30f && currentNightMode != AppCompatDelegate.MODE_NIGHT_NO) {
+                            lastThemeChangeTime = currentTime
+                            AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
+                        }
+                    }
                 }
             }
         }
@@ -236,6 +267,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         accelerometer?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
+        lightSensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
     }
 
