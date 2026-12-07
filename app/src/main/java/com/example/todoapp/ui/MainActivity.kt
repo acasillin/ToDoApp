@@ -34,7 +34,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var lastShakeTime = 0L
     private var shakeThreshold = 25f
 
-    // Variable agregada para guardar la última tarea eliminada
     private var lastDeletedTask: Task? = null
 
     private lateinit var binding: ActivityMainBinding
@@ -120,18 +119,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (event?.sensor?.type == Sensor.TYPE_ACCELEROMETER) {
-            val x = event.values[0]
-            val y = event.values[1]
-            val z = event.values[2]
+        event?.let {
+            if (it.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+                val x = it.values[0]
+                val y = it.values[1]
+                val z = it.values[2]
 
-            val acceleration = sqrt((x * x + y * y + z * z).toDouble()).toFloat()
-            val currentTime = System.currentTimeMillis()
+                val acceleration = sqrt(x * x + y * y + z * z)
+                val currentTime = System.currentTimeMillis()
 
-            if (acceleration > shakeThreshold) {
-                if (currentTime - lastShakeTime > 1000) {
+                if (acceleration > shakeThreshold && currentTime - lastShakeTime > 1000) {
                     lastShakeTime = currentTime
-                    undoLastDelete()
+                    showShakeConfirmation()
                 }
             }
         }
@@ -139,21 +138,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    private fun undoLastDelete() {
-        val taskToRestore = lastDeletedTask
-        if (taskToRestore != null) {
-            viewModel.addTask(
-                taskToRestore.title,
-                taskToRestore.description,
-                taskToRestore.category,
-                taskToRestore.priority,
-                taskToRestore.status
-            )
-            lastDeletedTask = null
-            Snackbar.make(binding.root, "Tarea restaurada", Snackbar.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(this, "No hay tareas para restaurar", Toast.LENGTH_SHORT).show()
+    private fun showShakeConfirmation() {
+        val firstPendingTask = viewModel.activeTasks.value?.firstOrNull()
+
+        if (firstPendingTask == null) {
+            Toast.makeText(this, "No hay tareas pendientes para completar", Toast.LENGTH_SHORT).show()
+            return
         }
+
+        AlertDialog.Builder(this)
+            .setTitle("¡Movimiento detectado!")
+            .setMessage("¿Deseas completar la tarea \"${firstPendingTask.title}\"?")
+            .setPositiveButton("Completar") { _, _ ->
+                val updatedTask = firstPendingTask.copy(status = "COMPLETADA")
+                viewModel.updateTask(updatedTask)
+                Snackbar.make(binding.root, "Tarea completada", Snackbar.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun setupRecyclerView() {
@@ -164,7 +166,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 viewModel.updateTask(updatedTask)
             },
             onDelete = { task ->
-                lastDeletedTask = task // Se guarda antes de eliminar
+                lastDeletedTask = task
                 viewModel.deleteTask(task.id)
             }
         )
